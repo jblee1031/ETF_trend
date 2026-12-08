@@ -139,6 +139,62 @@ def get_json(url, headers=MOBILE_HEADERS, timeout=10):
         return None
 
 
+# 장중에 수집하면 '오늘 종가' 자리에 현재가가 박힌다. 2026-12-08에 실제로 그랬다:
+# GitHub 워크플로의 12/07 20:05 예약분이 13시간 늦게 12/08 09:20(개장 20분 뒤)에
+# 돌아, 코스피 5243.62 / 코스닥 699.56 을 그날 종가로 적었다. 진짜 종가는
+# 5328.41 / 729.53 이었고, 코스닥은 +3.1% 인 날이 -1.1% 로 뒤집혀 보였다.
+BASIC_URL = "https://m.stock.naver.com/api/stock/{code}/basic"
+SESSION_BELLWETHER = "005930"   # 삼성전자 — 거래정지가 날 일이 없는 기준 종목
+_session_cache = []             # 한 프로세스에서 한 번만 물어본다
+_basic_cache = []
+
+
+def exchange_basic():
+    """기준 종목의 시세 요약. 거래소 운영시간과 장 상태가 같이 들어 있다."""
+    if _basic_cache:
+        return _basic_cache[0]
+    try:
+        payload = get_json(BASIC_URL.format(code=SESSION_BELLWETHER)) or {}
+    except Exception:  # noqa: BLE001
+        payload = {}
+    _basic_cache[:] = [payload]
+    return payload
+
+
+def close_send_time():
+    """그날 종가가 확정돼 내려가는 시각("1630"). 못 받으면 기본값을 쓴다."""
+    ex = exchange_basic().get("stockExchangeType") or {}
+    return (ex.get("closePriceSendTime") or "1630").strip()
+
+
+def session_in_progress(force=False):
+    """장이 아직 안 끝났으면 그 거래일 날짜를, 끝났으면 None 을 돌려준다.
+
+    네이버가 알려 주는 두 가지를 같이 본다.
+      * marketStatus — OPEN/CLOSE. 수능일처럼 시간이 밀려도 그대로 맞는다.
+      * stockExchangeType.closePriceSendTime — 그날 종가가 확정돼 내려가는 시각
+        (평소 1630). 장 끝난 직후의 짧은 공백을 덮는다.
+    둘 중 하나라도 '아직'이면 그 날짜 봉은 미완성으로 본다.
+
+    물어보지 못하면(네트워크 오류 등) None 을 돌려준다 — 막지 못할 바에는
+    평소처럼 도는 편이 낫고, 어차피 daily_update.py 가 한 번 더 본다.
+    """
+    if _session_cache and not force:
+        return _session_cache[0]
+    try:
+        d = exchange_basic()
+        day = (d.get("localTradedAt") or "")[:10]
+        send = close_send_time()
+        now = datetime.now(KST)
+        open_now = (d.get("marketStatus") or "").upper() != "CLOSE"
+        too_early = now.strftime("%Y-%m-%d") == day and now.strftime("%H%M") < send
+        answer = day if (day and (open_now or too_early)) else None
+    except Exception:  # noqa: BLE001
+        answer = None
+    _session_cache[:] = [answer]
+    return answer
+
+
 def fetch_history(code, retries=3):
     params = {"symbol": code, "timeframe": "day", "count": HISTORY_POINTS, "requestType": 0}
     url = f"{CHART_URL}?{urllib.parse.urlencode(params)}"
@@ -147,7 +203,11 @@ def fetch_history(code, retries=3):
         try:
             resp = requests.get(url, headers=HEADERS, timeout=10)
             resp.raise_for_status()
-            return parse_chart_xml(resp.content.decode("euc-kr", errors="replace"))
+            history = parse_chart_xml(resp.content.decode("euc-kr", errors="replace"))
+            cut = session_in_progress()
+            if cut:
+                history = [r for r in history if r["date"] < cut]
+            return history
         except Exception as exc:  # noqa: BLE001
             last_err = exc
             time.sleep(1 + attempt)

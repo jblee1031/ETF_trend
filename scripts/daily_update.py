@@ -49,6 +49,22 @@ def published_date(market):
         return json.load(f)["dates"][-1]
 
 
+def captured_mid_session(market, trading_day):
+    """게시된 그날 치가 '장이 끝나기 전에' 받아진 것이면 True.
+
+    날짜만 비교하면 이걸 못 잡는다. 2026-12-08 에 GitHub 워크플로의 12/07
+    예약분이 13시간 늦게 09:20(개장 20분 뒤)에 돌아 장중 가격을 그날 종가로
+    적었는데, 저녁 20:05 로컬 작업은 '게시된 날짜 == 거래일'만 보고
+    up-to-date 로 끝내 하루 종일 틀린 값이 걸려 있었다. 수집기 쪽은 이제
+    session_in_progress() 가 막지만, 이미 박힌 값은 누군가 되돌려야 한다.
+    """
+    with (ROOT / f"data/{market}_signals.json").open(encoding="utf-8") as f:
+        generated = json.load(f).get("generated_at") or ""
+    if generated[:10] != trading_day:
+        return False                      # 장 끝난 뒤(보통 다음 날)에 받았다
+    return generated[11:16].replace(":", "") < ka.close_send_time()
+
+
 def collect(log_path):
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     with log_path.open("w", encoding="utf-8") as log:
@@ -146,11 +162,22 @@ def main():
     git("fetch", "-q", "origin")
     git("pull", "-q", "--rebase", "--autostash", "origin", "main")
 
+    live = ka.session_in_progress()
+    if live:
+        print(f"RESULT: up-to-date | session={live} still open | nothing collected")
+        return 0
+
     trading_day = ka.fetch_history(BELLWETHER)[-1]["date"]
     current = min(published_date(m) for m in MARKETS)
-    if trading_day <= current:
+    stale = [m for m in MARKETS
+             if published_date(m) == trading_day and captured_mid_session(m, trading_day)]
+    if trading_day <= current and not stale:
         print(f"RESULT: up-to-date | trading_day={trading_day} | published={current}")
         return 0
+    if stale:
+        print(f"re-collecting {trading_day}: {', '.join(stale)} was captured "
+              f"mid-session (before {ka.close_send_time()}) and holds intraday "
+              f"prices, not closes", flush=True)
 
     log_path = Path(tempfile.gettempdir()) / "etf_daily_update.log"
     print(f"collecting {trading_day} (published {current}); log: {log_path}", flush=True)

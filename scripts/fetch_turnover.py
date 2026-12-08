@@ -39,7 +39,17 @@ SPAC_MARK = "스팩"              # 기업인수목적회사. 이름으로만 �
 
 
 def fetch_market_snapshot():
-    """상장 전 종목의 오늘치 거래대금. (date, rows) 를 돌려준다."""
+    """상장 전 종목의 오늘치 거래대금. (date, rows) 를 돌려준다.
+
+    장중에는 집계하지 않는다. 이 스냅숏은 이력이 아니라 '지금 한 장면'이라
+    날짜로 걸러낼 수가 없어서, 장이 돌아가는 동안 받으면 반쪽짜리 거래대금이
+    그날 수치로 굳는다(2026-12-08에 차트 쪽에서 실제로 그랬다).
+    """
+    live = ka.session_in_progress()
+    if live:
+        raise RuntimeError(
+            f"{live} 장이 아직 끝나지 않았습니다 — 거래대금 스냅숏을 받지 않습니다. "
+            "장 마감(종가 전송 16:30) 뒤에 다시 돌리세요.")
     groups = {}
     for page in range(1, 20):
         data = ka.get_json(f"{ka.INDUSTRY_URL}?page={page}")

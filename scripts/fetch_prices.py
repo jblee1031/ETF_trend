@@ -25,7 +25,7 @@ from pathlib import Path
 
 import requests
 
-from krx_alignment import write_if_changed
+from krx_alignment import write_if_changed, session_in_progress
 
 ROOT = Path(__file__).resolve().parent.parent
 GROUPS_PATH = ROOT / "data" / "groups.json"
@@ -63,8 +63,14 @@ def fetch_history(code, count=HISTORY_POINTS, retries=3):
         try:
             resp = requests.get(url, headers=HEADERS, timeout=10)
             resp.raise_for_status()
-            text = resp.content.decode("euc-kr", errors="replace")
-            return parse_chart_xml(text)
+            history = parse_chart_xml(resp.content.decode("euc-kr", errors="replace"))
+            # 장중에는 네이버가 오늘 자 봉을 끼워 보내고 그 close 는 현재가다.
+            # 이 수집기는 krx_alignment.fetch_history 를 쓰지 않고 자체 호출을
+            # 하므로 같은 장치를 여기에도 둔다 (2026-12-08 사고).
+            cut = session_in_progress()
+            if cut:
+                history = [r for r in history if r["date"] < cut]
+            return history
         except Exception as exc:  # noqa: BLE001
             last_err = exc
             time.sleep(1 + attempt)

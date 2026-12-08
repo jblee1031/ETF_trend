@@ -29,33 +29,43 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
+      # GitHub 은 cron 시각에 큐에 넣겠다는 약속만 한다. 이 저장소에서는 몇
+      # 시간씩 밀리고, 2026-12-07 예약분은 13시간 반 늦게 12-08 09:20(개장
+      # 20분 뒤)에 돌아 장중 값이 그날 종가로 박혔다. 수집기 쪽은 이제
+      # session_in_progress() 가 막지만, 그대로 두면 아무것도 못 하면서 실패로
+      # 끝난다. 그런 날은 깨끗이 건너뛰고 저녁 20:05 로컬 작업에 맡긴다.
+      - name: Skip if the KRX session is still open
+        id: gate
+        run: python scripts/session_gate.py
+
       # One job for all three so they land in a single commit instead of
       # separate workflows racing to push the same branch.
       - name: Fetch Korea ETF prices
+        if: steps.gate.outputs.skip != 'true'
         run: python scripts/fetch_prices.py
 
       - name: Build KOSPI200 alignment signals
-        if: always()
+        if: always() && steps.gate.outputs.skip != 'true'
         run: python scripts/fetch_kospi200.py
 
       - name: Build KOSDAQ150 alignment signals
-        if: always()
+        if: always() && steps.gate.outputs.skip != 'true'
         run: python scripts/fetch_kosdaq150.py
 
       - name: Fetch KOSPI/KOSDAQ index closes for the calendar tab
-        if: always()
+        if: always() && steps.gate.outputs.skip != 'true'
         run: python scripts/fetch_index_daily.py
 
       - name: Fetch whole-market turnover
-        if: always()
+        if: always() && steps.gate.outputs.skip != 'true'
         run: python scripts/fetch_turnover.py
 
       - name: Refresh prices on the KRX low-PBR list
-        if: always()
+        if: always() && steps.gate.outputs.skip != 'true'
         run: python scripts/fetch_lowpbr.py
 
       - name: Commit and push if changed
-        if: always()
+        if: always() && steps.gate.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
