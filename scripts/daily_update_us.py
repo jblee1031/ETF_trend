@@ -48,6 +48,45 @@ def git(*args, check=True):
     return done
 
 
+def stale_autostash():
+    """Leftover autostash entries that hold nothing but the regenerated price file."""
+    refs = []
+    for line in git("stash", "list").stdout.splitlines():
+        ref, _, rest = line.partition(":")
+        if "autostash" not in rest:
+            continue
+        files = git("stash", "show", "--name-only", ref, check=False).stdout.split()
+        if files and all(f == DATA_FILE for f in files):
+            refs.append(ref)
+    return refs
+
+
+def recover_wedged_tree():
+    """Reset a leftover or conflicted price file, and refuse to touch anything else.
+
+    The Korea run wedged itself twice this month the same way: an autostash that
+    could not be reapplied left the tree in UU, and every later run aborted on
+    "Pulling is not possible because you have unmerged files" while the task list
+    showed only "update failed". This file is refetched seconds later, so
+    discarding it costs nothing. Anything else is left alone and stops the run.
+    """
+    dirty = [l for l in git("status", "--porcelain").stdout.splitlines()
+             if l[:2] != "??"]
+    strays = [l for l in dirty if l[3:].strip('"') != DATA_FILE]
+    if strays:
+        raise RuntimeError("uncommitted changes outside " + DATA_FILE
+                           + "; not touching them: " + ", ".join(strays))
+    if dirty:
+        print(f"recovering working tree: resetting {DATA_FILE} to HEAD", flush=True)
+        git("checkout", "HEAD", "--", DATA_FILE)
+    for _ in range(10):                      # dropping one reindexes the rest
+        refs = stale_autostash()
+        if not refs:
+            break
+        print(f"dropping leftover autostash {refs[0]}", flush=True)
+        git("stash", "drop", refs[0])
+
+
 def published_date():
     """The newest date already in the committed file, or '' if there is none."""
     path = ROOT / DATA_FILE
@@ -162,6 +201,7 @@ def live_is_current(session):
 
 def main():
     skip_live = "--skip-live" in sys.argv
+    recover_wedged_tree()
     git("fetch", "-q", "origin")
     git("pull", "-q", "--rebase", "--autostash", "origin", "main")
 
