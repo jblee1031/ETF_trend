@@ -24,9 +24,14 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import krx_alignment as ka  # noqa: E402
 
 MARKETS = ["kospi200", "kosdaq150"]
+# Every file the collectors rewrite. The tickers files belong here even
+# though they change only on a rebalance: leaving them out meant each run
+# regenerated them and never staged them, so they sat dirty in the working
+# tree and every `git pull --rebase --autostash` had something to stash.
 DATA_FILES = ["data/prices.json",
               "data/kospi200_signals.json", "data/kosdaq150_signals.json",
               "data/kospi200_sectors.json", "data/kosdaq150_sectors.json",
+              "data/kospi200_tickers.json", "data/kosdaq150_tickers.json",
               "data/index_daily.json", "data/turnover.json", "data/lowpbr.json"]
 LIVE = "https://jblee1031.github.io/ETF_trend/data/"
 COLLECTORS = ["fetch_prices.py", "fetch_kospi200.py", "fetch_kosdaq150.py",
@@ -42,6 +47,53 @@ def git(*args, check=True):
     if check and done.returncode:
         raise RuntimeError(f"git {' '.join(args)} failed: {done.stderr.strip()}")
     return done
+
+
+def stale_autostash():
+    """Leftover autostash entries that hold nothing but regenerated data files."""
+    refs = []
+    for line in git("stash", "list").stdout.splitlines():
+        ref, _, rest = line.partition(":")
+        if "autostash" not in rest:
+            continue
+        files = git("stash", "show", "--name-only", ref, check=False).stdout.split()
+        if files and all(f in set(DATA_FILES) for f in files):
+            refs.append(ref)
+    return refs
+
+
+def recover_wedged_tree():
+    """Reset leftover or conflicted data files, and refuse to touch anything else.
+
+    The same accident wedged the repository on 2026-12-16 and again on
+    2026-12-23. DATA_FILES used to omit the tickers files, so every run left
+    them modified; `git pull --rebase --autostash` stashed them, failed to
+    reapply over the workflow's own copy, and left the tree in UU. From then on
+    every run died instantly on "Pulling is not possible because you have
+    unmerged files" — and the scheduled task showed one line, "update failed",
+    so it went unnoticed for days while the site sat on stale data.
+
+    DATA_FILES is fixed now, but anything under it is rebuilt from scratch a few
+    seconds later, so discarding it costs nothing and beats staying stuck.
+    Hand-maintained files (calendar.json and friends) are never touched: if one
+    of those is dirty, stop and say so.
+    """
+    dirty = [l for l in git("status", "--porcelain").stdout.splitlines()
+             if l[:2] != "??"]
+    strays = [l for l in dirty if l[3:].strip('"') not in set(DATA_FILES)]
+    if strays:
+        raise RuntimeError("uncommitted changes outside the generated data files; "
+                           "not touching them: " + ", ".join(strays))
+    if dirty:
+        print(f"recovering working tree: resetting {len(dirty)} data file(s) to HEAD "
+              f"({', '.join(l[3:] for l in dirty)})", flush=True)
+        git("checkout", "HEAD", "--", *DATA_FILES)
+    for _ in range(10):                      # dropping one reindexes the rest
+        refs = stale_autostash()
+        if not refs:
+            break
+        print(f"dropping leftover autostash {refs[0]}", flush=True)
+        git("stash", "drop", refs[0])
 
 
 def published_date(market):
@@ -159,6 +211,7 @@ def live_is_current(trading_day):
 
 def main():
     skip_live = "--skip-live" in sys.argv
+    recover_wedged_tree()
     git("fetch", "-q", "origin")
     git("pull", "-q", "--rebase", "--autostash", "origin", "main")
 

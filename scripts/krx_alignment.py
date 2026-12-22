@@ -508,12 +508,17 @@ def write_if_changed(path, payload, **dump_kwargs):
 def save_universe(path, universe):
     # Sorted by code: the sources list by market cap or weight, which reshuffles
     # daily and would bury real index changes in the git history.
+    #
+    # No generated_at here, unlike the other data files. Two machines build this
+    # list from the same index membership, so the bytes must match or they
+    # collide: on 2026-12-11 (KOSPI200 rebalance) the local run wrote it at
+    # 20:24 and the workflow at 05:17 the next morning, identical but for the
+    # timestamp, and the rebase of those two commits conflicted. Nothing reads
+    # the field — load_universe() takes only "tickers" — and git already records
+    # when the membership changed.
     write_if_changed(
         path,
-        {
-            "generated_at": datetime.now(KST).isoformat(),
-            "tickers": [{"code": c, "name": n} for c, n in sorted(universe.items())],
-        },
+        {"tickers": [{"code": c, "name": n} for c, n in sorted(universe.items())]},
         indent=2,
     )
 
